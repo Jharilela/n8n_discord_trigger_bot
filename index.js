@@ -34,6 +34,7 @@ const axios = require('axios');
 const { initDatabase, db, pool } = require('./database');
 const cron = require('node-cron');
 const http = require('http');
+const { posthog, posthogLogger } = require('./posthog');
 
 // Utility function for ephemeral replies (fixes Discord.js deprecation warning)
 const replyEphemeral = (interaction, options) => {
@@ -240,6 +241,15 @@ const sendToN8n = async (data, eventType, webhookUrl, channelId) => {
                                 (error.response?.status >= 500) || 
                                 (error.code === 'ECONNABORTED') || 
                                 (error.code === 'ENOTFOUND');
+
+        if (posthogLogger) {
+            posthogLogger.error('webhook_delivery_failed', {
+                webhook_event_type: eventType,
+                is_temporary: isTemporaryError,
+                ...(typeof error.response?.status === 'number' && { response_status: error.response.status }),
+                ...(typeof error.code === 'string' && { error_code: error.code })
+            });
+        }
         
         // Debug logging shows full error details
         if (DEBUG) {
@@ -372,66 +382,90 @@ const createEventData = (event, eventType, options = {}) => {
 
 // Slash command handlers
 client.on('interactionCreate', async (interaction) => {
-    // Handle button interactions
-    if (interaction.isButton()) {
-        if (interaction.customId.startsWith('toggle_bot_messages_')) {
-            const channelId = interaction.customId.replace('toggle_bot_messages_', '');
+    const handleInteraction = async () => {
+        // Handle button interactions
+        if (interaction.isButton()) {
+            if (interaction.customId.startsWith('toggle_bot_messages_')) {
+                const channelId = interaction.customId.replace('toggle_bot_messages_', '');
 
-            try {
-                const newValue = await db.toggleBotMessages(channelId);
+                try {
+                    const newValue = await db.toggleBotMessages(channelId);
 
-                if (newValue !== null) {
+                    if (newValue !== null) {
+                        if (posthog) {
+                            posthog.capture({
+                                event: 'bot_messages_toggled',
+                                properties: { enabled: newValue }
+                            });
+                        }
+
+                        await interaction.reply({
+                            content: newValue
+                                ? '🤖 Bot messages are now **enabled** for this channel!'
+                                : '🚫 Bot messages are now **disabled** for this channel!',
+                            ephemeral: true
+                        });
+                    } else {
+                        throw new Error('Failed to update setting');
+                    }
+                } catch (error) {
+                    console.error('Error toggling bot messages:', error);
                     await interaction.reply({
-                        content: newValue
-                            ? '🤖 Bot messages are now **enabled** for this channel!'
-                            : '🚫 Bot messages are now **disabled** for this channel!',
+                        content: '❌ Failed to toggle bot messages setting. Please try again.',
                         ephemeral: true
                     });
-                } else {
-                    throw new Error('Failed to update setting');
                 }
-            } catch (error) {
-                console.error('Error toggling bot messages:', error);
-                await interaction.reply({
-                    content: '❌ Failed to toggle bot messages setting. Please try again.',
-                    ephemeral: true
-                });
             }
+            return;
         }
-        return;
+
+        if (!interaction.isChatInputCommand()) return;
+
+        const { commandName } = interaction;
+
+        try {
+            switch (commandName) {
+                case 'setup':
+                    await handleSetupCommand(interaction);
+                    break;
+                case 'remove':
+                    await handleRemoveCommand(interaction);
+                    break;
+                case 'status':
+                    await handleStatusCommand(interaction);
+                    break;
+                case 'list':
+                    await handleListCommand(interaction);
+                    break;
+                case 'stats':
+                    await handleStatsCommand(interaction);
+                    break;
+                case 'privacy':
+                    await handlePrivacyCommand(interaction);
+                    break;
+            }
+        } catch (error) {
+            console.error(`Error handling command ${commandName}:`, error);
+            await replyEphemeral(interaction, { 
+                content: 'An error occurred while processing your command.' 
+            });
+        }
+    };
+
+    if (!posthog || !interaction.user?.id) {
+        return handleInteraction();
     }
 
-    if (!interaction.isChatInputCommand()) return;
-
-    const { commandName } = interaction;
-
-    try {
-        switch (commandName) {
-            case 'setup':
-                await handleSetupCommand(interaction);
-                break;
-            case 'remove':
-                await handleRemoveCommand(interaction);
-                break;
-            case 'status':
-                await handleStatusCommand(interaction);
-                break;
-            case 'list':
-                await handleListCommand(interaction);
-                break;
-            case 'stats':
-                await handleStatsCommand(interaction);
-                break;
-            case 'privacy':
-                await handlePrivacyCommand(interaction);
-                break;
-        }
-    } catch (error) {
-        console.error(`Error handling command ${commandName}:`, error);
-        await replyEphemeral(interaction, { 
-            content: 'An error occurred while processing your command.' 
+    return posthog.withContext({ distinctId: interaction.user.id }, async () => {
+        posthog.identify({
+            distinctId: interaction.user.id,
+            properties: {
+                discord_username: interaction.user.username
+            }
         });
-    }
+
+        return handleInteraction();
+    }, { fresh: true });
 });
 
 const handleSetupCommand = async (interaction) => {
@@ -483,6 +517,10 @@ const handleSetupCommand = async (interaction) => {
         await db.setChannelWebhook(channelId, webhookUrl, guildId, userId, username);
         await db.storeGuild(guildId, interaction.guild.name, userId, username);
 
+        if (posthog) {
+            posthog.capture({ event: 'webhook_setup_completed' });
+        }
+
         const embed = new EmbedBuilder()
             .setColor('#00ff00')
             .setTitle('✅ Webhook Setup Complete')
@@ -510,6 +548,10 @@ const handleRemoveCommand = async (interaction) => {
         const removed = await db.removeChannelWebhook(channelId);
         
         if (removed) {
+            if (posthog) {
+                posthog.capture({ event: 'webhook_removed' });
+            }
+
             const embed = new EmbedBuilder()
                 .setColor('#ff9900')
                 .setTitle('🗑️ Webhook Removed')
@@ -546,6 +588,13 @@ const handleStatusCommand = async (interaction) => {
         if (webhookDetails && !webhookDetails.registered_by_admin_id) {
             await db.updateWebhookUserInfo(channelId, userId, username);
             await db.updateGuildUserInfo(guildId, userId, username);
+        }
+
+        if (posthog) {
+            posthog.capture({
+                event: 'webhook_status_viewed',
+                properties: { is_configured: Boolean(webhookDetails?.is_active) }
+            });
         }
         
         const embed = new EmbedBuilder()
@@ -612,6 +661,13 @@ const handleListCommand = async (interaction) => {
         
         // Backwards compatibility: Update guild user info if missing
         await db.updateGuildUserInfo(guildId, interaction.user.id, interaction.user.tag);
+
+        if (posthog) {
+            posthog.capture({
+                event: 'webhook_list_viewed',
+                properties: { webhook_count: webhooks.length }
+            });
+        }
         
         if (webhooks.length === 0) {
             await replyEphemeral(interaction, { 
@@ -659,6 +715,16 @@ const handleStatsCommand = async (interaction) => {
         }
         
         const stats = await db.getStats();
+
+        if (posthog) {
+            posthog.capture({
+                event: 'bot_stats_viewed',
+                properties: {
+                    total_webhooks: stats.webhookCount,
+                    total_servers: stats.guildCount
+                }
+            });
+        }
         
         const embed = new EmbedBuilder()
             .setColor('#0099ff')
@@ -699,6 +765,10 @@ const handlePrivacyCommand = async (interaction) => {
         }
         
         const privacyContent = fs.readFileSync(privacyPolicyPath, 'utf8');
+
+        if (posthog) {
+            posthog.capture({ event: 'privacy_policy_viewed' });
+        }
         
         // Discord embeds have a 4096 character limit for descriptions
         // If content is too long, we'll truncate and provide a link
@@ -998,6 +1068,9 @@ client.once('ready', async () => {
         });
         
         console.log('Bot is ready and database backup is scheduled!');
+        if (posthogLogger) {
+            posthogLogger.info('discord_bot_ready', { backup_schedule: 'hourly' });
+        }
     } catch (error) {
         console.error('Error during initialization:', error);
     }
@@ -1110,6 +1183,11 @@ const gracefulShutdown = async (signal) => {
         if (pool) {
             await pool.end();
             console.log('Database connections closed');
+        }
+
+        if (posthog) {
+            posthogLogger?.info('discord_bot_shutdown', { signal });
+            await posthog.shutdown(3000).catch(() => {});
         }
         
         console.log('Graceful shutdown completed');
