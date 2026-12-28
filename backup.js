@@ -61,7 +61,8 @@ if (!fs.existsSync(dataDir)) {
 }
 
 // Export database to CSV files
-const exportToCSV = async () => {
+// deliveryTotals comes from the running bot. Manual backups have none, so the field is left out.
+const exportToCSV = async (deliveryTotals = null) => {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const backupDir = path.join(dataDir, `backup-${timestamp}`);
     
@@ -143,7 +144,8 @@ const exportToCSV = async () => {
             webhookCount: webhooksResult.rows.length,
             guildCount: guildsResult.rows.length,
             adminCount: adminsResult.rows.length,
-            version: '1.1'
+            version: '1.2',
+            ...(deliveryTotals && { delivery: deliveryTotals })
         };
         const metadataFile = path.join(backupDir, 'metadata.json');
         fs.writeFileSync(metadataFile, JSON.stringify(metadata, null, 2));
@@ -158,6 +160,7 @@ const exportToCSV = async () => {
     }
 };
 
+// Returns false only when an upload was tried and failed
 const pushToGitHub = async (backupDir) => {
     const githubToken = process.env.GITHUB_TOKEN;
     const githubRepo = process.env.GITHUB_REPO || 'your-username/n8n_discord_bot';
@@ -239,10 +242,12 @@ const pushToGitHub = async (backupDir) => {
         }
         
         console.log('✅ All backup files pushed to GitHub successfully');
+        return true;
         
     } catch (error) {
         console.error('Error pushing to GitHub:', error.response?.data || error.message);
         console.log('Backup files created locally:', backupDir);
+        return false;
     }
 };
 

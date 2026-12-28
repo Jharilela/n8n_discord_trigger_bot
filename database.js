@@ -145,6 +145,26 @@ const db = {
         }
     },
 
+    // Get the active webhook for a thread: its own if it has one, otherwise its parent channel's.
+    // A thread whose own webhook is switched off does not fall back to the parent.
+    getThreadWebhook: async (threadId, parentId) => {
+        try {
+            const result = await pool.query(
+                `SELECT channel_id, webhook_url, is_active, failure_count, send_bot_messages
+                 FROM channel_webhooks
+                 WHERE channel_id IN ($1, $2)
+                 ORDER BY (channel_id = $1) DESC
+                 LIMIT 1`,
+                [threadId, parentId]
+            );
+            const webhook = result.rows[0];
+            return webhook?.is_active ? webhook : null;
+        } catch (error) {
+            console.error('Error getting thread webhook:', error);
+            return null;
+        }
+    },
+
     // Set webhook URL for a channel
     setChannelWebhook: async (channelId, webhookUrl, guildId, userId = null, username = null) => {
         try {
@@ -315,22 +335,32 @@ const db = {
             `, [channelId]);
             
             if (result.rows[0] && result.rows[0].failure_count >= MAX_FAILURES) {
-                await pool.query(`
+                // Only the call that turns it off gets a row back, so the admin is told once
+                const switchedOff = await pool.query(`
                     UPDATE channel_webhooks 
                     SET 
                         is_active = false,
                         disabled_reason = $2,
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE channel_id = $1
+                    WHERE channel_id = $1 AND is_active = true
+                    RETURNING guild_id, registered_by_admin_id
                 `, [channelId, `Auto-disabled after ${MAX_FAILURES} consecutive failures: ${errorMessage}`]);
                 
+                if (!switchedOff.rows[0]) {
+                    return { disabled: false, alreadyDisabled: true };
+                }
+
                 const DEBUG = process.env.DEBUG === 'true';
                 if (DEBUG) {
                     console.warn(`[DEBUG] 🚫 Webhook auto-disabled after ${MAX_FAILURES} consecutive failures: ${errorMessage}`);
                 } else {
                     console.warn(`🚫 Webhook auto-disabled after ${MAX_FAILURES} consecutive failures`);
                 }
-                return { disabled: true, guildId: result.rows[0].guild_id };
+                return {
+                    disabled: true,
+                    guildId: switchedOff.rows[0].guild_id,
+                    adminId: switchedOff.rows[0].registered_by_admin_id
+                };
             }
             
             return { disabled: false, failureCount: result.rows[0].failure_count };

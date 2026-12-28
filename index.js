@@ -34,6 +34,16 @@ const axios = require('axios');
 const { initDatabase, db, pool } = require('./database');
 const cron = require('node-cron');
 const http = require('http');
+const {
+    isN8nTestUrl,
+    toProductionUrl,
+    createDeliveryStats,
+    resolveWebhook,
+    notifySwitchOff
+} = require('./delivery');
+
+// Totals since the last backup, saved in its metadata.json
+const deliveryStats = createDeliveryStats();
 
 // Utility function for ephemeral replies (fixes Discord.js deprecation warning)
 const replyEphemeral = (interaction, options) => {
@@ -203,6 +213,7 @@ const sendToN8n = async (data, eventType, webhookUrl, channelId) => {
         }
 
         const response = await axios.post(webhookUrl, payload, { timeout: 10000 });
+        deliveryStats.delivered();
         
         // Debug logging for response
         if (DEBUG) {
@@ -221,6 +232,8 @@ const sendToN8n = async (data, eventType, webhookUrl, channelId) => {
         }
         
     } catch (error) {
+        deliveryStats.failed(error);
+
         // Extract meaningful error information
         let errorMessage = 'Unknown error';
         
@@ -261,6 +274,15 @@ const sendToN8n = async (data, eventType, webhookUrl, channelId) => {
         
         if (result.disabled) {
             console.warn(`🚫 Webhook ${webhookUrl} auto-disabled after 5 consecutive failures`);
+            deliveryStats.switchedOff();
+            await notifySwitchOff({
+                client,
+                guildId: result.guildId,
+                channelId,
+                adminId: result.adminId,
+                webhookUrl,
+                error
+            });
         } else if (result.temporary) {
             // Don't log temporary errors in production to reduce noise
             if (DEBUG) {
@@ -443,6 +465,20 @@ const handleSetupCommand = async (interaction) => {
     if (!webhookUrl.startsWith('https://')) {
         await replyEphemeral(interaction, { 
             content: '❌ Invalid webhook URL. Please provide a valid HTTPS URL.' 
+        });
+        return;
+    }
+
+    // n8n test URLs pass the check below while the editor is listening, then stop working
+    if (isN8nTestUrl(webhookUrl)) {
+        const productionUrl = toProductionUrl(webhookUrl);
+        await replyEphemeral(interaction, {
+            content: '❌ This is an n8n **test** URL. It only works while the n8n editor is listening, so your messages would stop arriving.\n\n' +
+                '1. Activate your workflow in n8n.\n' +
+                '2. Open the Webhook node and copy the **Production URL**.\n' +
+                '3. Run `/setup` again with it.' +
+                // Discord rejects messages over 2,000 characters
+                (productionUrl.length < 1500 ? ` It usually looks like this:\n\`${productionUrl}\`` : '')
         });
         return;
     }
@@ -734,6 +770,10 @@ const handlePrivacyCommand = async (interaction) => {
     }
 };
 
+// Thread starter messages being sent by threadCreate. A forum post's first message also
+// arrives as messageCreate, and this keeps it from being forwarded twice.
+const starterSends = new Map();
+
 // Message handler with per-channel webhook routing
 client.on('messageCreate', async (message) => {
     try {
@@ -742,7 +782,8 @@ client.on('messageCreate', async (message) => {
         }
 
         // Get webhook config for this channel
-        const webhookConfig = await db.getChannelWebhook(message.channelId);
+        const webhook = await resolveWebhook(db, message.channelId, message.channel);
+        const webhookConfig = webhook?.config;
 
         if (DEBUG) {
             console.log(`[DEBUG] Webhook config found for channel ${message.channelId}:`, webhookConfig);
@@ -764,6 +805,12 @@ client.on('messageCreate', async (message) => {
             return;
         }
 
+        if (webhook.viaParent) {
+            // Joins, renames and starter copies already have their own thread events
+            if (message.system) return;
+            if (message.id === message.channelId && await starterSends.get(message.id)) return;
+        }
+
         const isThread = message.channel.isThread();
         const eventType = isThread ? 'thread_message' : 'message_create';
         const messageData = createEventData(message, eventType, { isThread });
@@ -772,7 +819,7 @@ client.on('messageCreate', async (message) => {
             console.log(`[DEBUG] Sending ${eventType} for message: "${message.content}"`);
         }
         
-        await sendToN8n(messageData, eventType, webhookConfig.webhook_url, message.channelId);
+        await sendToN8n(messageData, eventType, webhookConfig.webhook_url, webhook.webhookChannelId);
     } catch (error) {
         console.error('Error processing message:', error);
         if (DEBUG) {
@@ -806,9 +853,9 @@ const handleReaction = async (reaction, user, eventType) => {
 
     try {
         // Get webhook config for this channel
-        const webhookConfig = await db.getChannelWebhook(reaction.message.channelId);
+        const webhook = await resolveWebhook(db, reaction.message.channelId, reaction.message.channel);
         
-        if (!webhookConfig) {
+        if (!webhook) {
             // No webhook configured for this channel, skip processing
             return;
         }
@@ -821,7 +868,7 @@ const handleReaction = async (reaction, user, eventType) => {
             author: user 
         });
         
-        await sendToN8n(reactionData, fullEventType, webhookConfig.webhook_url, reaction.message.channelId);
+        await sendToN8n(reactionData, fullEventType, webhook.config.webhook_url, webhook.webhookChannelId);
     } catch (error) {
         console.error(`Error processing ${eventType}:`, error);
     }
@@ -829,6 +876,11 @@ const handleReaction = async (reaction, user, eventType) => {
 
 // Thread event handlers with per-channel webhook routing
 client.on('threadCreate', async (thread) => {
+    let starterSent = false;
+    let finishStarter;
+    starterSends.set(thread.id, new Promise(resolve => { finishStarter = resolve; }));
+    setTimeout(() => starterSends.delete(thread.id), 60000).unref();
+
     try {
         const webhookConfig = await db.getChannelWebhook(thread.parentId);
 
@@ -844,6 +896,8 @@ client.on('threadCreate', async (thread) => {
         try {
             const starterMessage = await thread.fetchStarterMessage();
             if (starterMessage) {
+                starterSent = true;
+                finishStarter(true);
                 const starterMessageData = createEventData(starterMessage, 'thread_starter_message', { isThread: true });
                 await sendToN8n(starterMessageData, 'thread_starter_message', webhookConfig.webhook_url, thread.parentId);
             }
@@ -856,6 +910,8 @@ client.on('threadCreate', async (thread) => {
         }
     } catch (error) {
         console.error('Error processing thread creation:', error);
+    } finally {
+        finishStarter(starterSent);
     }
 });
 
@@ -988,8 +1044,11 @@ client.once('ready', async () => {
             console.log('Running scheduled CSV backup...');
             try {
                 const { exportToCSV, pushToGitHub, cleanupOldBackups } = require('./backup');
-                const backupDir = await exportToCSV();
-                await pushToGitHub(backupDir);
+                const deliveryTotals = deliveryStats.peek();
+                const backupDir = await exportToCSV(deliveryTotals);
+                const uploaded = await pushToGitHub(backupDir);
+                // After a failed upload, keep the totals for the next backup
+                if (uploaded !== false) deliveryStats.clear(deliveryTotals);
                 cleanupOldBackups();
                 console.log('Scheduled CSV backup completed successfully');
             } catch (error) {
