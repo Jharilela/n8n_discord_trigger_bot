@@ -806,6 +806,9 @@ client.on('messageCreate', async (message) => {
         }
 
         if (webhook.viaParent) {
+            // Deliberate default: bot messages are left out even if the parent forwards them, so a
+            // workflow that replies in a thread can't trigger itself. /setup in the thread allows them.
+            if (message.author.bot) return;
             // Joins, renames and starter copies already have their own thread events
             if (message.system) return;
             if (message.id === message.channelId && await starterSends.get(message.id)) return;

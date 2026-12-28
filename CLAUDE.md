@@ -86,7 +86,7 @@ The bot automatically tracks webhook failures and disables problematic webhooks:
 - **Manual recovery**: Admins can re-setup webhooks using `/setup` command
 - **Error types**: Timeouts, DNS errors, 408 and 5xx don't count towards the 5; nothing is retried
 - **Switch-off DM**: Sent once to the person who ran `/setup`, or to the server owner if that fails
-- **Threads**: Messages and reactions use the thread's own webhook if it has one, otherwise the parent channel's
+- **Threads**: Messages and reactions use the thread's own webhook if it has one, otherwise the parent channel's. Bot messages never use the parent's, to prevent loops
 - **Production logging**: Minimal logging in production to prevent traffic snooping
 
 ### Event Types Supported

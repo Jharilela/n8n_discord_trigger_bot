@@ -199,15 +199,20 @@ test('a thread with its own webhook keeps using it, also when it is switched off
     assert.equal(posts.length, 1);
 });
 
-test('the parent bot message setting applies in its threads, and system messages are left out', async () => {
-    addWebhook('c1');
+test('bot and system messages in a thread never use the parent webhook, but a thread can opt in to bots', async () => {
+    addWebhook('c1', { send_bot_messages: true });
     const bot = { author: { id: 'b', username: 'b', tag: 'b', bot: true } };
     await say(thread, bot);
     await say(thread, { system: true });
     assert.equal(posts.length, 0);
-    rows.get('c1').send_bot_messages = true;
+    await say(parent, bot);
+    assert.equal(posts.length, 1);
+    addWebhook('t1');
     await say(thread, bot);
     assert.equal(posts.length, 1);
+    rows.get('t1').send_bot_messages = true;
+    await say(thread, bot);
+    assert.equal(posts.length, 2);
 });
 
 test('reactions in threads use the parent webhook', async () => {

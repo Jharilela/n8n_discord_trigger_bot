@@ -69,6 +69,7 @@ The bot will test your webhook and confirm setup if successful.
 
    - Use the **production** URL from n8n. Test URLs (`/webhook-test/`) are refused, because they only work while the n8n editor is listening.
    - Messages and reactions in the channel's threads are forwarded too. Run `/setup` inside a thread to send that thread somewhere else.
+   - Messages from bots in a thread are not forwarded, even if bot messages are enabled for the channel. To include them, run `/setup` inside the thread, then enable them with `/status`.
    - If 5 deliveries fail in a row, the webhook is switched off, and the bot sends a DM to the person who set it up, or to the server owner.
 
 ![Step 3: Connect Discord Bot to Webhook](https://n8n-discord-trigger-bot.emp0.com/image/step-3-connect-discord-bot-to-webhook.png)
