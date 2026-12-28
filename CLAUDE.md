@@ -22,6 +22,7 @@ node data-utils.js restore <backup-name>     # Restore from specific backup
 node data-utils.js latest                    # Show latest backup details
 
 # Testing
+npm test                                     # Automated tests with fakes, no install needed
 node test-github-auth.js                     # Test GitHub authentication
 node test-backup.js                          # Test backup system
 ```
@@ -33,6 +34,7 @@ This is a Discord bot that forwards Discord events (messages, reactions, threads
 ### Core Components
 
 - **index.js** - Main bot entry point with Discord event handlers and slash commands
+- **delivery.js** - Webhook lookup for threads, hourly delivery totals, switch-off DMs, n8n test URL check
 - **database.js** - PostgreSQL database operations for storing channel-webhook mappings  
 - **backup.js** - CSV-based backup system with GitHub integration
 - **data-utils.js** - CLI utilities for backup management
@@ -54,7 +56,7 @@ This is a Discord bot that forwards Discord events (messages, reactions, threads
 - Hourly automatic CSV backups via cron job (index.js:713)
 - Manual backup/restore operations via data-utils.js
 - GitHub integration for version-controlled backup storage
-- Metadata tracking in backup directories
+- Metadata tracking in backup directories, with delivery totals since the last backup
 
 ### Required Environment Variables
 
@@ -82,7 +84,9 @@ The bot automatically tracks webhook failures and disables problematic webhooks:
 - **Failure tracking**: Records consecutive webhook failures in database
 - **Auto-disable**: Webhooks disabled after 5 consecutive failures  
 - **Manual recovery**: Admins can re-setup webhooks using `/setup` command
-- **Error types**: 404, 403, 410 errors disable immediately; timeouts/DNS errors are retried
+- **Error types**: Timeouts, DNS errors, 408 and 5xx don't count towards the 5; nothing is retried
+- **Switch-off DM**: Sent once to the person who ran `/setup`, or to the server owner if that fails
+- **Threads**: Messages and reactions use the thread's own webhook if it has one, otherwise the parent channel's. Bot messages never use the parent's, to prevent loops
 - **Production logging**: Minimal logging in production to prevent traffic snooping
 
 ### Event Types Supported

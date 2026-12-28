@@ -67,6 +67,11 @@ Incase the above link doesn't work, try the [Alternate Invite Link](https://disc
      ```
 The bot will test your webhook and confirm setup if successful.
 
+   - Use the **production** URL from n8n. Test URLs (`/webhook-test/`) are refused, because they only work while the n8n editor is listening.
+   - Messages and reactions in the channel's threads are forwarded too. Run `/setup` inside a thread to send that thread somewhere else.
+   - Messages from bots in a thread are not forwarded, even if bot messages are enabled for the channel. To include them, run `/setup` inside the thread, then enable them with `/status`.
+   - If 5 deliveries fail in a row, the webhook is switched off, and the bot sends a DM to the person who set it up, or to the server owner.
+
 ![Step 3: Connect Discord Bot to Webhook](https://n8n-discord-trigger-bot.emp0.com/image/step-3-connect-discord-bot-to-webhook.png)
 
 4. Send a test message, and you should receive the data in your n8n flow
@@ -178,6 +183,7 @@ The bot uses a CSV-based backup system that automatically exports database data 
 - **Version controlled**: All backups are committed to Git
 - **Small size**: Efficient storage and transfer
 - **Easy recovery**: Simple restore process
+- **Delivery totals**: `metadata.json` holds the attempted, delivered and failed counts since the last backup, by error type and without URLs or names
 
 #### **GitHub Token Setup (Required for Backups)**
 
@@ -219,6 +225,9 @@ node data-utils.js latest
 
 #### **Testing:**
 ```bash
+# Run the automated tests (no install, network or credentials needed)
+npm test
+
 # Test the backup system
 node test-backup.js
 

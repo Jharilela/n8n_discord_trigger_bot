@@ -1,8 +1,16 @@
+# Keeps at most 30 MB of logs per container
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: discord-bot-db
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-discord_bot}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
@@ -21,6 +29,7 @@ services:
     build: .
     container_name: discord-bot
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       postgres:
         condition: service_healthy

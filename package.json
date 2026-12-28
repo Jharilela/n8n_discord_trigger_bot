@@ -4,7 +4,7 @@
   "description": "Discord bot for routing messages to n8n webhooks per channel",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test --test-force-exit tests/*.test.js",
     "start": "node start.js",
     "backup": "node backup.js",
     "dev": "node index.js"
