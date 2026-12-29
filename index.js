@@ -19,6 +19,7 @@ console.log('Environment:', process.env.NODE_ENV || 'development');
 const {
     Client,
     GatewayIntentBits,
+    Status,
     Partials,
     SlashCommandBuilder,
     REST,
@@ -55,6 +56,9 @@ const replyEphemeral = (interaction, options) => {
 
 // Create a new client instance
 const client = new Client({
+    // Discord refuses logins from bots in 2,500+ servers that use one connection (close code 4011).
+    // 'auto' opens as many as Discord recommends, all in this process.
+    shards: 'auto',
     intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
@@ -1015,12 +1019,16 @@ client.on('messageReactionAdd', (reaction, user) => handleReaction(reaction, use
 client.on('messageReactionRemove', (reaction, user) => handleReaction(reaction, user, 'reaction_remove'));
 
 
+// client.user is set as soon as the first shard is up, so check every shard
+const allShardsReady = () =>
+    client.ws.shards.size > 0 && client.ws.shards.every(shard => shard.status === Status.Ready);
+
 // Create HTTP server for health checks
 const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ 
         status: 'ok', 
-        bot: client.user ? 'connected' : 'connecting',
+        bot: allShardsReady() ? 'connected' : 'connecting',
         timestamp: new Date().toISOString()
     }));
 });
@@ -1034,6 +1042,7 @@ server.listen(PORT, () => {
 // When the client is ready, run this code (only once)
 client.once('ready', async () => {
     console.log(`Logged in as ${client.user.tag}!`);
+    console.log(`Connected with ${client.ws.shards.size} shard(s) to ${client.guilds.cache.size} servers`);
     
     try {
         // Initialize database

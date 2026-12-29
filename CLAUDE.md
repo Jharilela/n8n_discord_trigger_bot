@@ -34,6 +34,7 @@ This is a Discord bot that forwards Discord events (messages, reactions, threads
 ### Core Components
 
 - **index.js** - Main bot entry point with Discord event handlers and slash commands
+- **Sharding** - index.js uses `shards: 'auto'`, so every shard runs in one process. `ready` fires once, after all shards are up, and `client.guilds.cache` holds all servers
 - **delivery.js** - Webhook lookup for threads, hourly delivery totals, switch-off DMs, n8n test URL check
 - **database.js** - PostgreSQL database operations for storing channel-webhook mappings  
 - **backup.js** - CSV-based backup system with GitHub integration
