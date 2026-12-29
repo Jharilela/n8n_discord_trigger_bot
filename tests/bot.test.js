@@ -20,7 +20,8 @@ process.env.DATABASE_URL = 'x';
 process.env.GITHUB_TOKEN = 'x';
 process.env.GITHUB_REPO = 'owner/repo';
 process.env.PORT = '0';
-for (const level of ['log', 'warn', 'error']) console[level] = () => {};
+const logs = [];
+for (const level of ['log', 'warn', 'error']) console[level] = (...args) => { logs.push(args.join(' ')); };
 
 const MANAGE = 16n;
 const chain = () => new Proxy(function () {}, {
@@ -37,6 +38,7 @@ const closedDms = new Set();
 let respond = () => ({ status: 200 });
 let githubUp = true;
 let hourlyJob;
+let scheduled = 0;
 let client;
 
 const db = {
@@ -61,9 +63,11 @@ const db = {
 const fakes = {
     'discord.js': {
         Client: class extends EventEmitter {
-            constructor() {
+            constructor(options) {
                 super();
                 client = this;
+                this.options = options;
+                this.ws = { shards: new FakeCollection() };
                 this.user = { id: 'bot', tag: 'bot' };
                 this.users = {
                     fetch: async (id) => ({
@@ -77,7 +81,7 @@ const fakes = {
             }
             async login() {}
         },
-        GatewayIntentBits: {}, Partials: {}, ButtonStyle: {}, InteractionResponseFlags: {},
+        Status: { Ready: 0, Connecting: 1 }, GatewayIntentBits: {}, Partials: {}, ButtonStyle: {}, InteractionResponseFlags: {},
         PermissionFlagsBits: { ManageChannels: MANAGE, Administrator: 8n },
         SlashCommandBuilder: chain(), EmbedBuilder: chain(), ButtonBuilder: chain(), ActionRowBuilder: chain(),
         REST: class { setToken() { return this; } async put() { return []; } },
@@ -91,7 +95,7 @@ const fakes = {
             uploads.push({ url, text: Buffer.from(body.content, 'base64').toString() });
         }
     },
-    'node-cron': { schedule: (_when, job) => { hourlyJob = job; } },
+    'node-cron': { schedule: (_when, job) => { hourlyJob = job; scheduled++; } },
     dotenv: { config: () => {} },
     './database': {
         db,
@@ -99,6 +103,9 @@ const fakes = {
         pool: { connect: async () => ({ query: async () => ({ rows: [] }), release: () => {} }), end: async () => {} }
     }
 };
+
+// discord.js Collections are Maps with array helpers
+class FakeCollection extends Map { every(fn) { return [...this.values()].every(fn); } }
 
 const members = new Map(); // userId -> permission bits
 const guild = {
@@ -112,6 +119,16 @@ const guild = {
             return { permissionsIn: () => ({ has: (bit) => (members.get(id) & bit) === bit }) };
         }
     }
+};
+
+// Keep the health check handler instead of opening a port
+let health;
+const http = require('node:http');
+http.createServer = (handler) => { health = handler; return { listen: () => {}, close: () => {} }; };
+const botStatus = () => {
+    let body;
+    health({}, { writeHead: (code) => assert.equal(code, 200), end: (text) => { body = JSON.parse(text); } });
+    return body.bot;
 };
 
 const load = Module._load;
@@ -326,4 +343,29 @@ test('a manual backup leaves the totals out', async () => {
     const { exportToCSV } = require(path.join(dir, 'backup.js'));
     const backupDir = await exportToCSV();
     assert.equal('delivery' in JSON.parse(fs.readFileSync(path.join(backupDir, 'metadata.json'))), false);
+});
+
+test('the bot lets Discord choose the number of shards', () => {
+    assert.equal(client.options.shards, 'auto');
+});
+
+test('the health page says connected only while every shard is ready', () => {
+    client.ws.shards.clear();
+    assert.equal(botStatus(), 'connecting');
+    client.ws.shards.set(0, { status: 0 }).set(1, { status: 1 });
+    assert.equal(botStatus(), 'connecting');
+    client.ws.shards.get(1).status = 0;
+    assert.equal(botStatus(), 'connected');
+});
+
+test('startup work runs once, and reports shards and servers', async () => {
+    const lines = () => logs.filter((line) => /^Connected with \d+ shard/.test(line)).length;
+    const schedules = scheduled;
+    const before = lines();
+    client.emit('ready');
+    await settle();
+    assert.equal(before, 1);
+    assert.equal(lines(), 1);
+    assert.equal(schedules, 1);
+    assert.equal(scheduled, 1);
 });
